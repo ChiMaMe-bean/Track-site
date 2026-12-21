@@ -1,6 +1,13 @@
 <script setup lang="ts">
 import {ref,nextTick,onMounted} from 'vue'
-import notices from 'virtual:track-notices'
+import rawNotices from 'virtual:track-notices'
+import {withBase} from 'vuepress/client'
+
+const base=withBase('/')
+const notices=rawNotices.map(n=>({...n,
+  link:n.link?.replace(/^\/docs\//,base),
+  html:n.html?.replace(/( (?:href|src)=")\/docs\//g,'$1'+base)
+}))
 
 import type {Notice} from './notice-plugin.ts'
 const dialog=ref<HTMLDialogElement>()

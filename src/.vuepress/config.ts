@@ -1,3 +1,4 @@
+import {portableClient,portableHtml} from './mount.ts'
 import {noticePlugin} from './notice-plugin.ts'
 import {katex} from '@mdit/plugin-katex'
 import {manualImages} from './manual-images.ts'
@@ -38,7 +39,7 @@ export default defineUserConfig({
   markdown:{headers:{level:[2,3,4]}},
   bundler:viteBundler({
     viteOptions:{
-      plugins:[routerEntry,initialPage,noticePlugin()],
+      plugins:[portableClient,routerEntry,initialPage,noticePlugin()],
       resolve:{dedupe:['vue','vuepress']},
       ssr:{noExternal:['vuepress-theme-track']}
     }
@@ -46,6 +47,7 @@ export default defineUserConfig({
   theme,
   plugins:[{
     name:'track-release',
+    onGenerated:portableHtml,
     extendsMarkdown(md){
       md.use(katex,{output:'mathml'})
       manualImages(md)

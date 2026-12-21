@@ -32,6 +32,8 @@ export function manualImages(md:MarkdownIt){
     function visit(token:Token){
       if(token.type==='html_block'||token.type==='html_inline')
         token.content=token.content.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi,figure)
+          // Raw HTML links in tables bypass Markdown link resolution.
+          .replace(/<a href="\/docs\/(guide\/[\w./-]+)"/g,"<a :href=\"$withBase('/$1')\"")
       if(token.type==='image'){
         const size=dimensions(token.attrGet('src'))
         if(size)token.attrSet('style','aspect-ratio:auto '+size.join('/'))

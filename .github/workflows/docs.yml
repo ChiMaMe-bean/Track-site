@@ -9,19 +9,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: track-site-html
+  group: track-site-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: 构建服务器站点
-    outputs:
-      theme_sha: ${{ steps.theme.outputs.commit }}
+    name: 构建 html 分支静态站点
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - &site
-        name: 拉取站点源码
+      - name: 拉取站点源码
         uses: actions/checkout@v6
         with:
           path: Track-site
@@ -29,7 +26,6 @@ jobs:
 
       # 保持与本地 link:../vuepress-theme-track 相同的目录结构。
       - name: 拉取主题源码
-        id: theme
         uses: actions/checkout@v6
         with:
           repository: ChiMaMe-bean/vuepress-theme-track
@@ -39,14 +35,12 @@ jobs:
           token: ${{ secrets.THEME_TOKEN || github.token }}
           persist-credentials: false
 
-      - &pnpm
-        name: 按站点 packageManager 安装 pnpm
+      - name: 按站点 packageManager 安装 pnpm
         uses: pnpm/action-setup@v6
         with:
           package_json_file: Track-site/package.json
 
-      - &node
-        name: 设置 Node.js
+      - name: 设置 Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -55,24 +49,22 @@ jobs:
             Track-site/pnpm-lock.yaml
             vuepress-theme-track/pnpm-lock.yaml
 
-      - &theme_deps
-        name: 安装主题依赖
+      - name: 安装主题依赖
         working-directory: vuepress-theme-track
         run: pnpm install --frozen-lockfile
 
-      - &site_deps
-        name: 安装站点依赖
+      - name: 安装站点依赖
         working-directory: Track-site
         run: pnpm install --frozen-lockfile
 
-      - &compile
-        name: 构建并检查文档
+      - name: 构建并检查文档
         working-directory: Track-site
         env:
           NODE_OPTIONS: --max-old-space-size=8192
         run: |
           pnpm build
           test -s docs/index.html
+          grep -q 'window.__trackBase' docs/index.html
           test -s docs/404.html
           test -s docs/guide/index.html
           test -s docs/guide/Download.html
@@ -87,13 +79,13 @@ jobs:
           retention-days: 7
 
   deploy:
-    name: 更新 html 分支并通知服务器
+    name: 更新 html 分支
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: 用默认令牌检出 html 分支
+      - name: 检出 html 分支
         uses: actions/checkout@v6
         with:
           ref: html
@@ -106,16 +98,11 @@ jobs:
           name: docs
           path: site-output
 
-      - name: 检查部署目录和通知配置
-        env:
-          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+      - name: 检查静态站点目录
         run: |
           test -s site-output/index.html
           test -s site-output/guide/index.html
           test -d site-output/assets
-          test -n "$WEBHOOK_URL" || { echo "::error::缺少 WEBHOOK_URL"; exit 1; }
-          test -n "$WEBHOOK_SECRET" || { echo "::error::缺少 WEBHOOK_SECRET"; exit 1; }
           touch site-output/.nojekyll
 
       # 保留 html 分支历史，遇到并发更新时拒绝覆盖。
@@ -125,7 +112,7 @@ jobs:
           rsync -a --delete --exclude='/.git' --exclude='/.github' --exclude='/CNAME' --exclude='/.ssh' ../site-output/ ./
           git add -A
           if git diff --cached --quiet; then
-            echo "静态文件没有变化，继续通知服务器"
+            echo "静态文件没有变化，沿用当前 html 提交"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -133,6 +120,12 @@ jobs:
             git push origin HEAD:refs/heads/html
           fi
 
+  webhook:
+    name: 通知服务器更新
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: 通知服务器更新
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
@@ -146,6 +139,9 @@ jobs:
           import os
           import subprocess
 
+          for key in ("WEBHOOK_URL", "WEBHOOK_SECRET"):
+              if not os.environ.get(key):
+                  raise SystemExit(f"缺少 {key}")
           payload = json.dumps({
               "ref": "refs/heads/html",
               "head_commit": {
@@ -168,74 +164,3 @@ jobs:
           if response.returncode or not status.startswith("2"):
               raise SystemExit(f"Webhook 通知失败，HTTP {status}")
           print(f"服务器已响应，HTTP {status}")
-
-  build-pages:
-    name: 构建 GitHub Pages
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: read
-    steps:
-      - *site
-      - name: 检出与服务器版相同的主题提交
-        uses: actions/checkout@v6
-        with:
-          repository: ChiMaMe-bean/vuepress-theme-track
-          ref: ${{ needs.build.outputs.theme_sha }}
-          path: vuepress-theme-track
-          token: ${{ secrets.THEME_TOKEN || github.token }}
-          persist-credentials: false
-      - *pnpm
-      - *node
-      - *theme_deps
-      - *site_deps
-
-      - name: 读取 Pages 站点路径
-        id: pages
-        uses: actions/configure-pages@v5
-
-      # 只处理 Pages 的临时副本，保持服务器版的 /docs/ 路径。
-      - name: 适配 Pages 路径
-        working-directory: Track-site
-        shell: python
-        env:
-          PAGES_PATH: ${{ steps.pages.outputs.base_path }}
-        run: |
-          import os
-          from pathlib import Path
-
-          base = os.environ["PAGES_PATH"].rstrip("/") + "/"
-          if not base.startswith("/") or base.startswith("//"):
-              raise ValueError("无效的 Pages 路径")
-          config = next(Path("src/.vuepress").glob("config.[tj]s"))
-          text = config.read_text(encoding="utf-8")
-          if "base:'/docs/'" not in text:
-              raise ValueError("请检查 VuePress base 配置")
-          config.write_text(text.replace("'/docs/", "'" + base), encoding="utf-8")
-          for path in Path("src").rglob("*.md"):
-              text = path.read_text(encoding="utf-8")
-              adjusted = text.replace('href="/docs/', 'href="' + base).replace('src="/docs/', 'src="' + base)
-              if adjusted != text:
-                  path.write_text(adjusted, encoding="utf-8")
-
-      - *compile
-      - name: 保存 Pages 构建产物
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: Track-site/docs
-
-  deploy-pages:
-    name: 发布 GitHub Pages
-    needs: build-pages
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: 发布站点
-        id: deployment
-        uses: actions/deploy-pages@v4
