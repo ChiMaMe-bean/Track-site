@@ -1,64 +1,150 @@
-
 name: 部署文档
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: track-site-html
+  cancel-in-progress: false
 
 jobs:
-  deploy-gh-pages:
+  build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: 拉取站点源码
+        uses: actions/checkout@v6
         with:
-          fetch-depth: 0
-          # 如果你文档需要 Git 子模块，取消注释下一行
-          # submodules: true
+          path: Track-site
+          persist-credentials: false
 
+      # 保持与本地 link:../vuepress-theme-track 相同的目录结构。
+      - name: 拉取主题源码
+        uses: actions/checkout@v6
+        with:
+          repository: ChiMaMe-bean/vuepress-theme-track
+          ref: main
+          path: vuepress-theme-track
+          # 私有主题仓库需配置仅有主题内容读取权限的 THEME_TOKEN。
+          token: ${{ secrets.THEME_TOKEN || github.token }}
+          persist-credentials: false
 
+      - name: 按站点 packageManager 安装 pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: Track-site/package.json
 
       - name: 设置 Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm
+          cache: pnpm
+          cache-dependency-path: |
+            Track-site/pnpm-lock.yaml
+            vuepress-theme-track/pnpm-lock.yaml
 
-      - name: 安装依赖
+      - name: 安装主题依赖
+        working-directory: vuepress-theme-track
+        run: pnpm install --frozen-lockfile
+
+      - name: 安装站点依赖
+        working-directory: Track-site
+        run: pnpm install --frozen-lockfile
+
+      - name: 构建并检查文档
+        working-directory: Track-site
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
         run: |
-          corepack enable
-          npm ci
+          pnpm build
+          test -s docs/index.html
+          test -s docs/404.html
+          test -s docs/guide/index.html
+          test -s docs/guide/Download.html
+          test -d docs/assets
 
-      - name: 构建文档
-        env:
-          NODE_OPTIONS: --max_old_space_size=8192
-        run: |-
-          npm run docs:build
-          > docs/.vuepress/dist/.nojekyll
-
-      - name: 部署文档
-        uses: JamesIves/github-pages-deploy-action@v4
-        env:
-          GITHUB_TOKEN: ${{ secrets.TRACK_TOKEN }}
+      - name: 保存静态站点
+        uses: actions/upload-artifact@v7
         with:
-          # 部署文档
+          name: docs
+          path: Track-site/docs/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 拉取站点仓库
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 下载构建产物
+        uses: actions/download-artifact@v8
+        with:
+          name: docs
+          path: site-output
+
+      - name: 检查部署目录和通知配置
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+        run: |
+          test -s site-output/index.html
+          test -s site-output/guide/index.html
+          test -d site-output/assets
+          test -n "$WEBHOOK_URL" || { echo "::error::缺少 WEBHOOK_URL"; exit 1; }
+          test -n "$WEBHOOK_SECRET" || { echo "::error::缺少 WEBHOOK_SECRET"; exit 1; }
+          touch site-output/.nojekyll
+
+      # html 分支根目录直接存放 index.html、assets/、guide/ 等。
+      - name: 部署到 html 分支
+        uses: JamesIves/github-pages-deploy-action@v4
+        with:
+          token: ${{ secrets.TRACK_TOKEN || github.token }}
           branch: html
-          folder: docs/.vuepress/dist
+          folder: site-output
 
       - name: 通知服务器更新
-        if: success()
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          WEBHOOK_SECRET: ${{ secrets.WEBHOOK_SECRET }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message || '手动重新部署文档' }}
+        shell: python
         run: |
-          # 清理提交消息中的控制字符
-          CLEAN_MESSAGE=$(echo "${{ github.event.head_commit.message }}" | tr -d '\n\r\t' | sed 's/"/\\"/g')
-          PAYLOAD='{"ref":"refs/heads/html","head_commit":{"id":"${{ github.sha }}","message":"'$CLEAN_MESSAGE'"}}'
-          
-          curl -X POST \
-            -H "Content-Type: application/json" \
-            -H "X-GitHub-Event: push" \
-            -H "X-Hub-Signature-256: sha256=$(echo -n "$PAYLOAD" | openssl dgst -sha256 -hmac "${{ secrets.WEBHOOK_SECRET }}" -binary | xxd -p -c 256)" \
-            -d "$PAYLOAD" \
-            ${{ secrets.WEBHOOK_URL }}
+          import hashlib
+          import hmac
+          import json
+          import os
+          import subprocess
+
+          payload = json.dumps({
+              "ref": "refs/heads/html",
+              "head_commit": {
+                  "id": os.environ["GITHUB_SHA"],
+                  "message": os.environ["COMMIT_MESSAGE"],
+              },
+          }, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+          signature = hmac.new(
+              os.environ["WEBHOOK_SECRET"].encode("utf-8"), payload, hashlib.sha256
+          ).hexdigest()
+          response = subprocess.run([
+              "curl", "--silent", "--show-error", "--fail", "--max-time", "60",
+              "--output", "/dev/null", "--write-out", "%{http_code}",
+              "-H", "Content-Type: application/json",
+              "-H", "X-GitHub-Event: push",
+              "-H", f"X-Hub-Signature-256: sha256={signature}",
+              "--data-binary", "@-", "--url", os.environ["WEBHOOK_URL"],
+          ], input=payload, stdout=subprocess.PIPE)
+          status = response.stdout.decode().strip()
+          if response.returncode or not status.startswith("2"):
+              raise SystemExit(f"Webhook 通知失败，HTTP {status}")
+          print(f"服务器已响应，HTTP {status}")
