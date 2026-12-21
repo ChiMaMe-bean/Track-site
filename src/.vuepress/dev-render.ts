@@ -2,7 +2,7 @@ import { renderToString } from 'vue/server-renderer'
 
 // VuePress normally sends an empty #app during development. Render the same
 // route with Vite's current modules, without reading a previous docs/ build.
-export const initialPage = {
+export const initialPage: import('vite').Plugin = {
   name: 'track-initial-page',
   apply: 'serve',
   configEnvironment(name) {
@@ -11,6 +11,7 @@ export const initialPage = {
     }
   },
   async transformIndexHtml(html, { server, originalUrl }) {
+    if (!server) return html
     const base = server.config.base
     if (!originalUrl?.startsWith(base) || !html.includes('<div id="app">')) return html
     try {
@@ -33,7 +34,7 @@ export const initialPage = {
       const firstPaint = '<style data-track-initial>' + css.join('\n').replace(/<\/style/gi, '<\\/style') + '</style>'
       return html.replace('<div id="app">', tag => tag + firstPaint + markup)
     } catch (error) {
-      server.config.logger.warn('Initial render skipped: ' + error.message)
+      server.config.logger.warn('Initial render skipped: ' + (error instanceof Error ? error.message : String(error)))
       return html
     }
   }

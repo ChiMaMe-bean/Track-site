@@ -14,10 +14,14 @@ concurrency:
 
 jobs:
   build:
+    name: 构建服务器站点
+    outputs:
+      theme_sha: ${{ steps.theme.outputs.commit }}
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: 拉取站点源码
+      - &site
+        name: 拉取站点源码
         uses: actions/checkout@v6
         with:
           path: Track-site
@@ -25,6 +29,7 @@ jobs:
 
       # 保持与本地 link:../vuepress-theme-track 相同的目录结构。
       - name: 拉取主题源码
+        id: theme
         uses: actions/checkout@v6
         with:
           repository: ChiMaMe-bean/vuepress-theme-track
@@ -34,12 +39,14 @@ jobs:
           token: ${{ secrets.THEME_TOKEN || github.token }}
           persist-credentials: false
 
-      - name: 按站点 packageManager 安装 pnpm
+      - &pnpm
+        name: 按站点 packageManager 安装 pnpm
         uses: pnpm/action-setup@v6
         with:
           package_json_file: Track-site/package.json
 
-      - name: 设置 Node.js
+      - &node
+        name: 设置 Node.js
         uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -48,15 +55,18 @@ jobs:
             Track-site/pnpm-lock.yaml
             vuepress-theme-track/pnpm-lock.yaml
 
-      - name: 安装主题依赖
+      - &theme_deps
+        name: 安装主题依赖
         working-directory: vuepress-theme-track
         run: pnpm install --frozen-lockfile
 
-      - name: 安装站点依赖
+      - &site_deps
+        name: 安装站点依赖
         working-directory: Track-site
         run: pnpm install --frozen-lockfile
 
-      - name: 构建并检查文档
+      - &compile
+        name: 构建并检查文档
         working-directory: Track-site
         env:
           NODE_OPTIONS: --max-old-space-size=8192
@@ -77,15 +87,18 @@ jobs:
           retention-days: 7
 
   deploy:
+    name: 更新 html 分支并通知服务器
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: 拉取站点仓库
+      - name: 用默认令牌检出 html 分支
         uses: actions/checkout@v6
         with:
-          persist-credentials: false
+          ref: html
+          path: published
+          persist-credentials: true
 
       - name: 下载构建产物
         uses: actions/download-artifact@v8
@@ -105,13 +118,20 @@ jobs:
           test -n "$WEBHOOK_SECRET" || { echo "::error::缺少 WEBHOOK_SECRET"; exit 1; }
           touch site-output/.nojekyll
 
-      # html 分支根目录直接存放 index.html、assets/、guide/ 等。
-      - name: 部署到 html 分支
-        uses: JamesIves/github-pages-deploy-action@v4
-        with:
-          token: ${{ secrets.TRACK_TOKEN || github.token }}
-          branch: html
-          folder: site-output
+      # 保留 html 分支历史，遇到并发更新时拒绝覆盖。
+      - name: 推送静态文件到 html 分支
+        working-directory: published
+        run: |
+          rsync -a --delete --exclude='/.git' --exclude='/.github' --exclude='/CNAME' --exclude='/.ssh' ../site-output/ ./
+          git add -A
+          if git diff --cached --quiet; then
+            echo "静态文件没有变化，继续通知服务器"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Deploy $GITHUB_SHA to html"
+            git push origin HEAD:refs/heads/html
+          fi
 
       - name: 通知服务器更新
         env:
@@ -148,3 +168,74 @@ jobs:
           if response.returncode or not status.startswith("2"):
               raise SystemExit(f"Webhook 通知失败，HTTP {status}")
           print(f"服务器已响应，HTTP {status}")
+
+  build-pages:
+    name: 构建 GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - *site
+      - name: 检出与服务器版相同的主题提交
+        uses: actions/checkout@v6
+        with:
+          repository: ChiMaMe-bean/vuepress-theme-track
+          ref: ${{ needs.build.outputs.theme_sha }}
+          path: vuepress-theme-track
+          token: ${{ secrets.THEME_TOKEN || github.token }}
+          persist-credentials: false
+      - *pnpm
+      - *node
+      - *theme_deps
+      - *site_deps
+
+      - name: 读取 Pages 站点路径
+        id: pages
+        uses: actions/configure-pages@v5
+
+      # 只处理 Pages 的临时副本，保持服务器版的 /docs/ 路径。
+      - name: 适配 Pages 路径
+        working-directory: Track-site
+        shell: python
+        env:
+          PAGES_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          import os
+          from pathlib import Path
+
+          base = os.environ["PAGES_PATH"].rstrip("/") + "/"
+          if not base.startswith("/") or base.startswith("//"):
+              raise ValueError("无效的 Pages 路径")
+          config = next(Path("src/.vuepress").glob("config.[tj]s"))
+          text = config.read_text(encoding="utf-8")
+          if "base:'/docs/'" not in text:
+              raise ValueError("请检查 VuePress base 配置")
+          config.write_text(text.replace("'/docs/", "'" + base), encoding="utf-8")
+          for path in Path("src").rglob("*.md"):
+              text = path.read_text(encoding="utf-8")
+              adjusted = text.replace('href="/docs/', 'href="' + base).replace('src="/docs/', 'src="' + base)
+              if adjusted != text:
+                  path.write_text(adjusted, encoding="utf-8")
+
+      - *compile
+      - name: 保存 Pages 构建产物
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: Track-site/docs
+
+  deploy-pages:
+    name: 发布 GitHub Pages
+    needs: build-pages
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 发布站点
+        id: deployment
+        uses: actions/deploy-pages@v4

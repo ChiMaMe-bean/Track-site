@@ -1,14 +1,14 @@
-<script setup>
+<script setup lang="ts">
 import release from '@temp/release.js'
 import {ref,onUnmounted} from 'vue'
 import {withBase} from 'vuepress/client'
 import Notices from './Notices.vue'
 const t=ref(0)
-let frame
+let frame:number
 function play(){
  cancelAnimationFrame(frame)
  const start=performance.now()
- function tick(now){
+ function tick(now:number){
    t.value=Math.max(0,Math.min(30,(now-start)/200))
    if(t.value<30)frame=requestAnimationFrame(tick)
  }

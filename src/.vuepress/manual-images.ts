@@ -1,19 +1,21 @@
+import type MarkdownIt from 'markdown-it'
+import type Token from 'markdown-it/lib/token.mjs'
 import {readFileSync,existsSync} from 'node:fs'
 import {resolve,dirname} from 'node:path'
 
 // Reserve the correct space before the PNG loads, including on reload.
 // Only author-sized figures get a width. Ordinary screenshots stay intrinsic.
-export function manualImages(md){
+export function manualImages(md:MarkdownIt){
   md.core.ruler.after('inline','manual-images',({tokens,env,Token})=>{
     if(!env.filePath || !/^guide\/ch\d+\//.test(env.filePathRelative))return
-    function dimensions(src){
-      if(!/^\.\/images\/[^/\\]+\.png$/i.test(src))return
+    function dimensions(src:string|null){
+      if(!src || !/^\.\/images\/[^/\\]+\.png$/i.test(src))return
       const file=resolve(dirname(env.filePath),src)
       if(!existsSync(file))return
       const data=readFileSync(file)
       return [data.readUInt32BE(16),data.readUInt32BE(20)]
     }
-    function figure(tag,src){
+    function figure(tag:string,src:string){
       const size=dimensions(src)
       if(!size)return tag
       const [w,h]=size
@@ -27,7 +29,7 @@ export function manualImages(md){
       const height=Math.round(requested*h/w)
       return clean.replace('<img ','<img class="manual-figure" width="'+requested+'" height="'+height+'" ')
     }
-    function visit(token){
+    function visit(token:Token){
       if(token.type==='html_block'||token.type==='html_inline')
         token.content=token.content.replace(/<img\b[^>]*\bsrc="([^"]+)"[^>]*>/gi,figure)
       if(token.type==='image'){
@@ -43,28 +45,29 @@ export function manualImages(md){
 
 // Group only adjacent comparison screenshots. Keep unrelated screenshots,
 // table cells, text, and inline buttons in their original reading order.
-function layoutFigures({tokens,Token}){
-  function html(content){
+type FigureTokens = { tokens: Token[]; Token: typeof Token }
+function layoutFigures({tokens,Token}:FigureTokens){
+  function html(content:string){
     const token=new Token('html_inline','',0)
     token.content=content
     return token
   }
-  const open=type=>html('<span class="manual-'+type+'">')
+  const open=(type:string)=>html('<span class="manual-'+type+'">')
   const close=()=>html('</span>')
-  const isImage=t=>t?.type==='image'||(t?.type==='html_inline'&&/^<img\b/.test(t.content))
-  const gap=t=>t.type==='softbreak'||(t.type==='text'&&!t.content.trim())
-  const raw=t=>t?.type==='html_block'&&/^(?:\s*<img\b[^>]*>)+\s*$/.test(t.content)
+  const isImage=(t:Token)=>t?.type==='image'||(t?.type==='html_inline'&&/^<img\b/.test(t.content))
+  const gap=(t:Token)=>t.type==='softbreak'||(t.type==='text'&&!t.content.trim())
+  const raw=(t:Token)=>t?.type==='html_block'&&/^(?:\s*<img\b[^>]*>)+\s*$/.test(t.content)
 
   for(let i=0;i<tokens.length;i++){
     const t=tokens[i]
     if(raw(t)){
       // Some comparison images occupy separate HTML blocks.
       while(raw(tokens[i+1]))t.content+=tokens.splice(i+1,1)[0].content
-      if(t.content.match(/<img\b/g).length>1)
+      if((t.content.match(/<img\b/g)?.length ?? 0)>1)
         t.content='<div class="manual-row">'+t.content+'</div>'
       continue
     }
-    if(t.type!=='inline')continue
+    if(t.type!=='inline'||!t.children)continue
     const parts=t.children
     const images=parts.filter(isImage)
     if(images.length<2)continue
@@ -89,7 +92,7 @@ function layoutFigures({tokens,Token}){
       if(tokens[i+2]?.type!=='paragraph_open'||tokens[i+4]?.type!=='paragraph_close'||
          captions?.type!=='inline'||labels?.length!==images.length||
          !parts.every(n=>isImage(n)||gap(n))||
-         !captions.children.every(n=>n.type==='text'||(n.type==='html_inline'&&/^<\/?span\b/.test(n.content))))continue
+         !captions.children?.every(n=>n.type==='text'||(n.type==='html_inline'&&/^<\/?span\b/.test(n.content))))continue
       const cards=images.flatMap((img,j)=>[open('card'),img,labels[j],close()])
       t.children=[open('cards'),...cards,close()]
       tokens.splice(i+2,3)
@@ -98,7 +101,7 @@ function layoutFigures({tokens,Token}){
 
     // A wide toolbar and the full dialog below it in 3.2.1 are sequential.
     if(t.content.includes('/3.2.1.2.png'))continue
-    const first=parts.indexOf(images[0]),last=parts.indexOf(images.at(-1))
+    const first=parts.indexOf(images[0]),last=parts.indexOf(images[images.length-1])
     if(parts.slice(first,last+1).every(n=>isImage(n)||gap(n))){
       parts.splice(first,last-first+1,open('row'),...images,close())
     }

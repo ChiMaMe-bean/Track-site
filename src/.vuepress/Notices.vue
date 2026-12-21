@@ -1,12 +1,13 @@
-<script setup>
+<script setup lang="ts">
 import {ref,nextTick,onMounted} from 'vue'
 import notices from 'virtual:track-notices'
 
-const dialog=ref()
-const current=ref()
-const key=n=>'track-notice:'+n.version
+import type {Notice} from './notice-plugin.ts'
+const dialog=ref<HTMLDialogElement>()
+const current=ref<Notice|null>()
+const key=(n:Notice)=>'track-notice:'+n.version
 const reminderDelay=24*60*60*1000
-function dismissed(n){
+function dismissed(n:Notice){
   try{
     const closedAt=Number(localStorage.getItem(key(n)))
     // The old flag "1" has no timestamp. Let it expire on the next visit.
@@ -14,7 +15,7 @@ function dismissed(n){
     return closedAt>1 && elapsed>=0 && elapsed<reminderDelay
   }catch{return false}
 }
-async function show(n){
+async function show(n:Notice){
   current.value=n
   await nextTick()
   dialog.value?.showModal()
@@ -45,17 +46,17 @@ onMounted(()=>{
   </div>
 </section>
   <dialog v-if="notices.length" ref="dialog" class="notice-dialog" aria-labelledby="notice-heading"
-    @close="dismiss" @click="$event.target.closest('a') && dialog.close()">
+    @close="dismiss" @click="($event.target as Element).closest('a') && dialog?.close()">
     <template v-if="current">
       <header>
         <div><h2 id="notice-heading">{{current.title}}</h2><time>{{current.date}}</time></div>
-        <button autofocus aria-label="关闭公告" @click="dialog.close()">×</button>
+        <button autofocus aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="notice-body" tabindex="0">
         <div v-if="current.html" v-html="current.html"></div>
         <div v-else class="plain">{{current.content}}</div>
       </div>
-      <div class="notice-actions"><button class="primary" @click="dialog.close()">我知道了</button></div>
+      <div class="notice-actions"><button class="primary" @click="dialog?.close()">我知道了</button></div>
     </template>
   </dialog>
 </template>
