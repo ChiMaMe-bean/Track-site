@@ -1,0 +1,1 @@
+import{_ as t,c as e,o as c}from"./app-DD6wrX6_.js";const r={};function a(n,o){return c(),e("div")}const _=t(r,[["render",a]]),i=JSON.parse('{"path":"/","title":"首页","lang":"zh-CN","frontmatter":{"title":"首页"},"headers":[]}');export{_ as comp,i as data};
