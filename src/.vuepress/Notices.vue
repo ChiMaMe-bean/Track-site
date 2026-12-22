@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TrackIcon from 'vuepress-theme-track/icon'
 import {ref,nextTick,onMounted} from 'vue'
 import rawNotices from 'virtual:track-notices'
 import {withBase} from 'vuepress/client'
@@ -40,7 +41,7 @@ onMounted(()=>{
 </script>
 <template>
 <section v-if="notices.length" class="panel notices">
-  <h2>公告</h2>
+  <h2><TrackIcon name="notice"/>公告</h2>
   <div>
     <component v-for="(n,i) in notices" :key="i" class="notice-row"
       :is="n.type==='popup'?'button':n.type==='link'?'a':'div'"
